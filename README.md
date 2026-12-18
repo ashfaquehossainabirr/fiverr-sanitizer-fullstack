@@ -121,6 +121,12 @@ New/changed API: `GET/POST /api/tasks`, `PUT/DELETE /api/tasks/:id`, `DELETE /ap
 - **Notes** (sidebar, phone bottom nav, command palette): quick colour-coded notes with search, pin, copy and a .txt export.
 - Focus history, routine and notes are stored in the browser per account (no API changes). The Planner side column no longer sticks, since it now holds several cards. The phone bottom nav has a sixth item (Notes).
 
+## Optional word replacements
+
+- `feedback` → `response` and `review` → `check` are no longer swapped automatically. They appear in a **Replacement Suggestions** card next to Grammar Suggestions, each with *Apply* / *Undo*.
+- Applying one changes the sanitized version only (preview, Copy, Save); the typed text is untouched. The choice is kept with the draft and dropped once the word leaves the text.
+- To offer more words, add a pair to `REPLACEMENTS` in `client/src/lib/sanitizer.js`.
+
 ## Prerequisites
 
 - Node.js 18+

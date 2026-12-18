@@ -38,8 +38,10 @@ export const RESERVED_KEYWORDS = [
 
 /* ===============================
    SAFE WORD REPLACEMENTS
+   Optional: offered in the suggestions card, only applied when the user picks them.
+   Add a "word: replacement" pair here to offer another one.
 ================================ */
-const REPLACEMENTS = {
+export const REPLACEMENTS = {
   review: "check",
   feedback: "response"
 };
@@ -47,12 +49,12 @@ const REPLACEMENTS = {
 /* ===============================
    REGEX
 ================================ */
-const EMAIL_REGEX =
+export const EMAIL_REGEX =
   /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 
 const PHONE_REGEX = /\b\d{10,15}\b/g;
 
-const URL_REGEX = /\bhttps?:\/\/[^\s]+/gi;
+export const URL_REGEX = /\bhttps?:\/\/[^\s]+/gi;
 
 // Markdown-style links whose label AND target are both URLs:
 //   [https://x.com/](https://x.com/)  and  (https://x.com/)[https://x.com/]
@@ -93,6 +95,10 @@ function matchCase(original, replacement) {
   return replacement;
 }
 
+export function wordRegex(word) {
+  return new RegExp(`\\b${word}\\b`, "gi");
+}
+
 function formatPhoneNumber(phone) {
   return phone.split("").join("-");
 }
@@ -100,7 +106,8 @@ function formatPhoneNumber(phone) {
 /* ===============================
    MAIN SANITIZER
 ================================ */
-export function sanitizeText(text) {
+// `appliedReplacements` lists the REPLACEMENTS keywords the user chose to swap.
+export function sanitizeText(text, appliedReplacements = []) {
   if (!text) {
     return {
       text: "",
@@ -144,11 +151,11 @@ export function sanitizeText(text) {
   );
 
   /* ===============================
-     REPLACE SAFE WORDS
+     REPLACE SAFE WORDS (only the ones the user applied)
   ================================ */
   Object.keys(REPLACEMENTS).forEach((key) => {
-    const regex = new RegExp(`\\b${key}\\b`, "gi");
-    sanitized = sanitized.replace(regex, (match) => matchCase(match, REPLACEMENTS[key]));
+    if (!appliedReplacements.includes(key)) return;
+    sanitized = sanitized.replace(wordRegex(key), (match) => matchCase(match, REPLACEMENTS[key]));
   });
 
   /* ===============================

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sanitizeText } from "../lib/sanitizer.js";
 import { getGrammarSuggestions } from "../lib/grammarSuggestions.js";
+import { getReplacementSuggestions } from "../lib/replacementSuggestions.js";
 import { getPhoneWarnings, getPlaceholderWarnings, getReservedWarnings } from "../lib/utility/reservedWarnings.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { formatReadTime, getMessageStats, getToneChecks } from "../lib/messageStats.js";
@@ -14,6 +15,7 @@ const CHAR_LIMIT = 2500;
 const TALL_INPUT_THRESHOLD = 320;
 // Drafts are stored per account so a shared browser never shows one user's text to the next.
 const draftKeyFor = (user) => `sanitizer_draft_${user?.id || user?._id || "anon"}`;
+const replacementsKeyFor = (user) => `sanitizer_replacements_${user?.id || user?._id || "anon"}`;
 const SPEECH_SUPPORTED =
   typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined";
 
@@ -30,6 +32,15 @@ function readDraft(key) {
   }
 }
 
+function readReplacements(key) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function Editor({
   onSaveMessage,
   saving,
@@ -43,6 +54,7 @@ export default function Editor({
   const { notify } = useToast();
   const { user } = useAuth();
   const draftKey = draftKeyFor(user);
+  const replacementsKey = replacementsKeyFor(user);
   const translateReq = useRef(0);
   const [translating, setTranslating] = useState(false);
   const textareaRef = useRef(null);
@@ -57,6 +69,9 @@ export default function Editor({
   const [debouncedInput, setDebouncedInput] = useState(() => readDraft(draftKey));
   const [selectedClient, setSelectedClient] = useState("");
   const [previousText, setPreviousText] = useState(null);
+  const [previousReplacements, setPreviousReplacements] = useState([]);
+  // Keywords whose optional replacement the user applied to the sanitized version.
+  const [appliedReplacements, setAppliedReplacements] = useState(() => readReplacements(replacementsKey));
 
   const [translatedText, setTranslatedText] = useState("");
   const [isTranslated, setIsTranslated] = useState(false);
@@ -93,6 +108,16 @@ export default function Editor({
     }
   }, [input, draftKey]);
 
+  /* Applied replacements belong to the draft, so they are restored together with it. */
+  useEffect(() => {
+    try {
+      if (appliedReplacements.length) localStorage.setItem(replacementsKey, JSON.stringify(appliedReplacements));
+      else localStorage.removeItem(replacementsKey);
+    } catch {
+      /* storage unavailable - choices just won't persist */
+    }
+  }, [appliedReplacements, replacementsKey]);
+
   /* A client that was completed/archived (or deleted) since being picked is no
      longer in the list: unlink it so the message is not saved against it. */
   useEffect(() => {
@@ -104,6 +129,8 @@ export default function Editor({
   useEffect(() => {
     if (!loadedText?.id) return;
     setPreviousText(input.trim() ? input : null);
+    setPreviousReplacements(appliedReplacements);
+    setAppliedReplacements([]);
     setInput(loadedText.text);
     setDebouncedInput(loadedText.text);
     resetTranslation();
@@ -173,9 +200,23 @@ export default function Editor({
   const debouncedHasText = debouncedNormalized.trim().length > 0;
 
   const { text: sanitized, emailRemoved } = useMemo(
-    () => (hasRealText ? sanitizeText(normalizedInput) : { text: "", emailRemoved: false }),
-    [hasRealText, normalizedInput]
+    () => (hasRealText ? sanitizeText(normalizedInput, appliedReplacements) : { text: "", emailRemoved: false }),
+    [hasRealText, normalizedInput, appliedReplacements]
   );
+
+  const replacementSuggestions = useMemo(
+    () => getReplacementSuggestions(debouncedNormalized),
+    [debouncedNormalized]
+  );
+
+  /* A choice lasts only while its word is in the text, so it never carries over
+     silently to the next message. */
+  useEffect(() => {
+    setAppliedReplacements((list) => {
+      const next = list.filter((key) => replacementSuggestions.some((s) => s.keyword === key));
+      return next.length === list.length ? list : next;
+    });
+  }, [replacementSuggestions]);
 
   const hasRealCharacter = /[a-zA-Z0-9]/.test(sanitized);
   const charCount = hasRealCharacter ? sanitized.length : 0;
@@ -243,6 +284,14 @@ export default function Editor({
     setInput(fixedText);
     setDebouncedInput(fixedText);
     setGrammarSuggestions([]);
+    resetTranslation();
+  };
+
+  /* Changes the sanitized version only; the text the user typed stays as it is. */
+  const toggleReplacement = (keyword) => {
+    setAppliedReplacements((list) =>
+      list.includes(keyword) ? list.filter((k) => k !== keyword) : [...list, keyword]
+    );
     resetTranslation();
   };
 
@@ -457,6 +506,7 @@ export default function Editor({
                 onClick={() => {
                   setInput(previousText);
                   setDebouncedInput(previousText);
+                  setAppliedReplacements(previousReplacements);
                   setPreviousText(null);
                   resetTranslation();
                 }}
@@ -584,7 +634,7 @@ export default function Editor({
         </div>
       </div>
 
-      {(hasWarnings || stats || grammarSuggestions.length > 0) && (
+      {(hasWarnings || stats || replacementSuggestions.length > 0 || grammarSuggestions.length > 0) && (
         <div className="review-grid">
           {(hasWarnings || stats) && (
             <div className="review-col">
@@ -635,26 +685,55 @@ export default function Editor({
             </div>
           )}
 
-          {grammarSuggestions.length > 0 && (
-            <div className="grammar-box">
-              <h3>
-                Grammar Suggestions <span className="count-pill">{grammarSuggestions.length}</span>
-              </h3>
-              {grammarSuggestions.map((item, index) => (
-                <div key={index} className="grammar-item">
-                  <span>{item.message}</span>
-                  <button
-                    className="apply-btn"
-                    onClick={() =>
-                      item.dismissOnly
-                        ? setGrammarSuggestions((list) => list.filter((x) => x !== item))
-                        : applyGrammarFix(item.fixedText)
-                    }
-                  >
-                    {item.dismissOnly ? "Dismiss" : "Apply"}
-                  </button>
+          {(replacementSuggestions.length > 0 || grammarSuggestions.length > 0) && (
+            <div className="review-col">
+              {replacementSuggestions.length > 0 && (
+                <div className="grammar-box">
+                  <h3>
+                    Replacement Suggestions <span className="count-pill">{replacementSuggestions.length}</span>
+                  </h3>
+                  <p className="suggestion-hint">Optional. Applies to the sanitized version only.</p>
+                  {replacementSuggestions.map((item) => {
+                    const applied = appliedReplacements.includes(item.keyword);
+                    return (
+                      <div key={item.keyword} className="grammar-item">
+                        <span>{item.message}</span>
+                        <button
+                          type="button"
+                          className={`apply-btn ${applied ? "undo" : ""}`}
+                          aria-label={`${applied ? "Undo" : "Apply"}: ${item.message}`}
+                          onClick={() => toggleReplacement(item.keyword)}
+                        >
+                          {applied ? "Undo" : "Apply"}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              )}
+
+              {grammarSuggestions.length > 0 && (
+                <div className="grammar-box">
+                  <h3>
+                    Grammar Suggestions <span className="count-pill">{grammarSuggestions.length}</span>
+                  </h3>
+                  {grammarSuggestions.map((item, index) => (
+                    <div key={index} className="grammar-item">
+                      <span>{item.message}</span>
+                      <button
+                        className="apply-btn"
+                        onClick={() =>
+                          item.dismissOnly
+                            ? setGrammarSuggestions((list) => list.filter((x) => x !== item))
+                            : applyGrammarFix(item.fixedText)
+                        }
+                      >
+                        {item.dismissOnly ? "Dismiss" : "Apply"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
